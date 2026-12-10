@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>
+  {% if item %}History: {{ item.name }} ({{ item.sku }}){% else %}All stock movements (latest 200){% endif %}
+</h2>
+<table>
+  <tr>
+    <th>Date</th>
+    {% if not item %}<th>Item</th>{% endif %}
+    <th>Change</th>
+    <th>Reason</th>
+    <th>By</th>
+  </tr>
+  {% for m in movements %}
+  <tr>
+    <td>{{ m.created_at }}</td>
+    {% if not item %}<td>{{ m.item_name }}</td>{% endif %}
+    <td class="{{ 'low' if m.qty_change < 0 }}">{{ '+' if m.qty_change > 0 else '' }}{{ m.qty_change }}</td>
+    <td>{{ m.reason }}</td>
+    <td>{{ m.username or 'deleted user' }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="5">No movements yet.</td></tr>
+  {% endfor %}
+</table>
+<p><a href="{{ url_for('index') }}">Back to inventory</a></p>
+{% endblock %}

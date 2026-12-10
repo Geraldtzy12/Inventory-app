@@ -43,12 +43,30 @@ def init_db():
             role TEXT NOT NULL CHECK (role IN ('admin', 'staff')),
             is_active INTEGER NOT NULL DEFAULT 1
         );
+        CREATE TABLE IF NOT EXISTS stock_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id INTEGER NOT NULL,
+            qty_change INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            user_id INTEGER,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
     """)
     conn.commit()
     conn.close()
 
 
-init_db()  # runs at startup, including under gunicorn
+init_db()
+
+
+def record_movement(conn, item_id, qty_change, reason, user_id):
+    """The only place stock quantity changes. Caller must commit."""
+    conn.execute("UPDATE items SET quantity = quantity + ? WHERE id = ?",
+                 (qty_change, item_id))
+    conn.execute(
+        "INSERT INTO stock_movements (item_id, qty_change, reason, user_id) VALUES (?, ?, ?, ?)",
+        (item_id, qty_change, reason, user_id),
+    )
 
 
 # ---------- Authentication ----------
@@ -74,7 +92,6 @@ def load_user(user_id):
 
 
 def role_required(*roles):
-    """Allow access only to logged-in users whose role is in `roles`."""
     def decorator(view):
         @wraps(view)
         @login_required
@@ -100,7 +117,6 @@ def login():
 
         if row and row["is_active"] and check_password_hash(row["password_hash"], password):
             login_user(User(row))
-            # Only allow redirects to local paths
             next_page = request.args.get("next", "")
             if not next_page.startswith("/") or next_page.startswith("//"):
                 next_page = url_for("index")
@@ -122,7 +138,6 @@ def logout():
 @click.option("--username", prompt=True)
 @click.password_option()
 def create_admin(username, password):
-    """Create the first admin account: flask --app app create-admin"""
     conn = get_db()
     try:
         conn.execute(
@@ -219,27 +234,34 @@ def index():
 def add_item():
     if request.method == "POST":
         try:
+            name = request.form["name"].strip()
+            sku = request.form["sku"].strip()
+            category = request.form.get("category", "").strip()
+            quantity = int(request.form.get("quantity", 0))
+            unit_price = float(request.form.get("unit_price", 0))
+            reorder_level = int(request.form.get("reorder_level", 0))
+            if quantity < 0:
+                raise ValueError
+
             conn = get_db()
-            conn.execute(
-                """INSERT INTO items (name, sku, category, quantity, unit_price, reorder_level)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (
-                    request.form["name"].strip(),
-                    request.form["sku"].strip(),
-                    request.form.get("category", "").strip(),
-                    int(request.form.get("quantity", 0)),
-                    float(request.form.get("unit_price", 0)),
-                    int(request.form.get("reorder_level", 0)),
-                ),
-            )
-            conn.commit()
-            conn.close()
+            try:
+                cur = conn.execute(
+                    """INSERT INTO items (name, sku, category, quantity, unit_price, reorder_level)
+                       VALUES (?, ?, ?, 0, ?, ?)""",
+                    (name, sku, category, unit_price, reorder_level),
+                )
+                if quantity > 0:
+                    record_movement(conn, cur.lastrowid, quantity,
+                                    "Initial stock", int(current_user.id))
+                conn.commit()
+            finally:
+                conn.close()
             flash("Item added.")
             return redirect(url_for("index"))
         except sqlite3.IntegrityError:
             flash("SKU already exists.")
         except ValueError:
-            flash("Quantity, price and reorder level must be numbers.")
+            flash("Quantity, price and reorder level must be valid non-negative numbers.")
     return render_template("form.html", item=None)
 
 
@@ -255,27 +277,34 @@ def edit_item(item_id):
 
     if request.method == "POST":
         try:
+            name = request.form["name"].strip()
+            sku = request.form["sku"].strip()
+            category = request.form.get("category", "").strip()
+            new_qty = int(request.form.get("quantity", 0))
+            unit_price = float(request.form.get("unit_price", 0))
+            reorder_level = int(request.form.get("reorder_level", 0))
+            if new_qty < 0:
+                raise ValueError
+
             conn.execute(
-                """UPDATE items SET name=?, sku=?, category=?, quantity=?,
-                   unit_price=?, reorder_level=? WHERE id=?""",
-                (
-                    request.form["name"].strip(),
-                    request.form["sku"].strip(),
-                    request.form.get("category", "").strip(),
-                    int(request.form.get("quantity", 0)),
-                    float(request.form.get("unit_price", 0)),
-                    int(request.form.get("reorder_level", 0)),
-                    item_id,
-                ),
+                """UPDATE items SET name=?, sku=?, category=?, unit_price=?,
+                   reorder_level=? WHERE id=?""",
+                (name, sku, category, unit_price, reorder_level, item_id),
             )
+            difference = new_qty - item["quantity"]
+            if difference != 0:
+                record_movement(conn, item_id, difference,
+                                "Manual edit", int(current_user.id))
             conn.commit()
             conn.close()
             flash("Item updated.")
             return redirect(url_for("index"))
         except sqlite3.IntegrityError:
+            conn.rollback()
             flash("SKU already exists.")
         except ValueError:
-            flash("Quantity, price and reorder level must be numbers.")
+            conn.rollback()
+            flash("Quantity, price and reorder level must be valid non-negative numbers.")
 
     conn.close()
     return render_template("form.html", item=item)
@@ -286,13 +315,53 @@ def edit_item(item_id):
 def adjust_stock(item_id):
     change = int(request.form.get("change", 0))
     conn = get_db()
-    conn.execute(
-        "UPDATE items SET quantity = MAX(0, quantity + ?) WHERE id = ?",
-        (change, item_id),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        row = conn.execute("SELECT quantity FROM items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            flash("Item not found.")
+        else:
+            # Never go below zero; log only the change that actually happened
+            applied = max(0, row["quantity"] + change) - row["quantity"]
+            if applied != 0:
+                record_movement(conn, item_id, applied,
+                                "Quick adjust", int(current_user.id))
+                conn.commit()
+    finally:
+        conn.close()
     return redirect(request.referrer or url_for("index"))
+
+
+@app.route("/items/<int:item_id>/history")
+@login_required
+def item_history(item_id):
+    conn = get_db()
+    item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if item is None:
+        conn.close()
+        flash("Item not found.")
+        return redirect(url_for("index"))
+    movements = conn.execute(
+        """SELECT m.*, u.username FROM stock_movements m
+           LEFT JOIN users u ON u.id = m.user_id
+           WHERE m.item_id = ? ORDER BY m.id DESC""",
+        (item_id,),
+    ).fetchall()
+    conn.close()
+    return render_template("history.html", item=item, movements=movements)
+
+
+@app.route("/movements")
+@login_required
+def all_movements():
+    conn = get_db()
+    movements = conn.execute(
+        """SELECT m.*, u.username, i.name AS item_name FROM stock_movements m
+           JOIN items i ON i.id = m.item_id
+           LEFT JOIN users u ON u.id = m.user_id
+           ORDER BY m.id DESC LIMIT 200"""
+    ).fetchall()
+    conn.close()
+    return render_template("history.html", item=None, movements=movements)
 
 
 @app.route("/items/<int:item_id>/delete", methods=["POST"])
@@ -302,7 +371,7 @@ def delete_item(item_id):
     conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
     conn.commit()
     conn.close()
-    flash("Item deleted.")
+    flash("Item deleted. Its movement history is kept in the log.")
     return redirect(url_for("index"))
 
 

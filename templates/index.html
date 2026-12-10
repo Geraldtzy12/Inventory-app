@@ -23,6 +23,7 @@
         <button class="btn" name="change" value="1">+</button>
       </form>
       <a class="btn" href="{{ url_for('edit_item', item_id=item.id) }}">Edit</a>
+      <a class="btn" href="{{ url_for('item_history', item_id=item.id) }}">History</a>
       {% if current_user.role == 'admin' %}
       <form class="inline" method="post" action="{{ url_for('delete_item', item_id=item.id) }}"
             onsubmit="return confirm('Delete this item?');">
