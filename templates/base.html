@@ -6,8 +6,9 @@
   <title>Inventory</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 0; background: #f5f6f8; color: #222; }
-    header { background: #1f3a5f; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header { background: #1f3a5f; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
     header a { color: #fff; text-decoration: none; font-weight: 600; }
+    header .nav { display: flex; gap: 16px; align-items: center; }
     main { padding: 24px; max-width: 1100px; margin: auto; }
     table { width: 100%; border-collapse: collapse; background: #fff; }
     th, td { padding: 10px; border-bottom: 1px solid #e3e6ea; text-align: left; }
@@ -19,12 +20,22 @@
     input, select { padding: 8px; width: 100%; box-sizing: border-box; margin-bottom: 12px; }
     form.inline { display: inline; }
     .card { background: #fff; padding: 20px; border-radius: 6px; max-width: 500px; }
+    .logout-btn { background: none; border: 1px solid #fff; color: #fff; padding: 5px 10px; border-radius: 4px; cursor: pointer; }
   </style>
 </head>
 <body>
   <header>
     <a href="{{ url_for('index') }}">📦 Inventory</a>
-    <a href="{{ url_for('add_item') }}">+ Add Item</a>
+    {% if current_user.is_authenticated %}
+    <div class="nav">
+      <a href="{{ url_for('add_item') }}">+ Add Item</a>
+      {% if current_user.role == 'admin' %}<a href="{{ url_for('list_users') }}">Users</a>{% endif %}
+      <span>{{ current_user.username }} ({{ current_user.role }})</span>
+      <form method="post" action="{{ url_for('logout') }}" style="margin:0;">
+        <button class="logout-btn" type="submit">Log out</button>
+      </form>
+    </div>
+    {% endif %}
   </header>
   <main>
     {% with messages = get_flashed_messages() %}
