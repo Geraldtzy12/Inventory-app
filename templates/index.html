@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<form method="get" style="margin-bottom:16px; display:flex; gap:8px;">
+  <input name="q" value="{{ search }}" placeholder="Search name, SKU, category" style="margin:0; flex:1;">
+  <label style="align-self:center;"><input type="checkbox" name="low" value="1" {% if low_stock_only %}checked{% endif %} style="width:auto; margin:0;" onchange="this.form.submit()"> Low stock only</label>
+  <button class="btn" type="submit">Filter</button>
+</form>
+
+<p><strong>Total stock value:</strong> ₱{{ "{:,.2f}".format(total_value) }}</p>
+
+<table>
+  <tr><th>Name</th><th>SKU</th><th>Category</th><th>Qty</th><th>Price</th><th>Actions</th></tr>
+  {% for item in items %}
+  <tr>
+    <td>{{ item.name }}</td>
+    <td>{{ item.sku }}</td>
+    <td>{{ item.category }}</td>
+    <td class="{{ 'low' if item.quantity <= item.reorder_level }}">{{ item.quantity }}</td>
+    <td>₱{{ "%.2f"|format(item.unit_price) }}</td>
+    <td>
+      <form class="inline" method="post" action="{{ url_for('adjust_stock', item_id=item.id) }}">
+        <button class="btn" name="change" value="-1">−</button>
+        <button class="btn" name="change" value="1">+</button>
+      </form>
+      <a class="btn" href="{{ url_for('edit_item', item_id=item.id) }}">Edit</a>
+      <form class="inline" method="post" action="{{ url_for('delete_item', item_id=item.id) }}"
+            onsubmit="return confirm('Delete this item?');">
+        <button class="btn btn-danger">Delete</button>
+      </form>
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6">No items found.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}
